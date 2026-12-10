@@ -1,6 +1,6 @@
-# nanogpt
+# Building GPT from scratch
 
-Implementation of Karpathy's nanogpt
+Implementation of Karpathy's nanogpt tutorial: https://www.youtube.com/watch?v=kCc8FmEb1nY
 
 ## To run it
 
