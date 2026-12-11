@@ -98,6 +98,19 @@ class MultiHeadAttention(nn.Module):
     def forward(self, x):
         return torch.cat([h(x) for h in self.heads], dim=-1) # concatenating over the channel dimension
 
+class FeedFoward(nn.Module):
+    """ a simple linear layer followed by a non-linearity """
+
+    def __init__(self, n_embd):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(n_embd, n_embd),
+            nn.ReLU(),
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
 # GPT-style language model
 class GPTLanguageModel(nn.Module):
 
@@ -111,6 +124,8 @@ class GPTLanguageModel(nn.Module):
         # self attention head: 
         # Lets each token gather information from earlier tokens
         self.sa_heads = MultiHeadAttention(4, n_embd//4) # 4 heads of 8D self attention (32D total)
+        # feed forward layer
+        self.ffwd = FeedFoward(n_embd)
         # Output head:
         # A linear layer: from embeddings (n_embd) to logits (vocab_size)
         self.lm_head = nn.Linear(n_embd, vocab_size)
@@ -127,6 +142,7 @@ class GPTLanguageModel(nn.Module):
         # add
         x = tok_emb + pos_emb # (B,T,C)
         x = self.sa_heads(x) # apply multiple heads of self attention(B,T,C)
+        x = self.ffwd(x) # apply the feed forward layer
         logits = self.lm_head(x) # (B,T,vocab_size)
 
         if targets is None:
