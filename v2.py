@@ -88,7 +88,16 @@ class Head(nn.Module):
         out = wei @ v # (B,T,T) @ (B,T,C) -> (B,T,C)
         return out
 
-    
+class MultiHeadAttention(nn.Module):
+    """ multiple heads of self-attention in parallel """
+
+    def __init__(self, num_heads, head_size):
+        super().__init__()
+        self.heads = nn.ModuleList([Head(head_size) for _ in range(num_heads)])
+
+    def forward(self, x):
+        return torch.cat([h(x) for h in self.heads], dim=-1) # concatenating over the channel dimension
+
 # GPT-style language model
 class GPTLanguageModel(nn.Module):
 
@@ -101,7 +110,7 @@ class GPTLanguageModel(nn.Module):
         self.positional_embedding_table = nn.Embedding(block_size, n_embd)
         # self attention head: 
         # Lets each token gather information from earlier tokens
-        self.sa_head = Head(n_embd)
+        self.sa_heads = MultiHeadAttention(4, n_embd//4) # 4 heads of 8D self attention (32D total)
         # Output head:
         # A linear layer: from embeddings (n_embd) to logits (vocab_size)
         self.lm_head = nn.Linear(n_embd, vocab_size)
@@ -117,7 +126,7 @@ class GPTLanguageModel(nn.Module):
         pos_emb = self.positional_embedding_table(torch.arange(T, device=device)) # (T,C)
         # add
         x = tok_emb + pos_emb # (B,T,C)
-        x = self.sa_head(x) # apply one head of self attention(B,T,C)
+        x = self.sa_heads(x) # apply multiple heads of self attention(B,T,C)
         logits = self.lm_head(x) # (B,T,vocab_size)
 
         if targets is None:
