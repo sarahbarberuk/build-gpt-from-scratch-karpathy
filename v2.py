@@ -3,14 +3,18 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 # hyperparameters
-batch_size = 32 # how many independent sequences will we process in parallel?
-block_size = 8 # what is the maximum context length for predictions?
+batch_size = 64 # how many independent sequences will we process in parallel?
+block_size = 256 # what is the maximum context length for predictions?
 max_iters = 5000
-eval_interval = 300
-learning_rate = 1e-3
+eval_interval = 500
+learning_rate = 3e-4
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 eval_iters = 200
-n_embd = 32
+n_embd = 384
+n_head = 6
+n_layer = 6
+dropout = 0.2
+# ------------
 
 torch.manual_seed(1337) # for reproducibility
 
@@ -45,6 +49,7 @@ def get_batch(split):
   # stack batch_size tensors together into one. Stack these chunks together.
   x = torch.stack([data[i:i+block_size] for i in ix])
   y = torch.stack([data[i+1:i+block_size+1] for i in ix])
+  x,y = x.to(device), y.to(device)  # move to GPU if available (same device as the model)
   return x,y
 
  # a decorator to say no gradient calcs needed in this function
@@ -74,6 +79,9 @@ class Head(nn.Module):
         self.value = nn.Linear(n_embd, head_size, bias=False)
         self.register_buffer('tril', torch.tril(torch.ones(block_size, block_size)))
 
+        self.dropout = nn.Dropout(dropout)
+
+
     def forward(self, x):
         B,T,C = x.shape
         k = self.key(x)   # (B,T,C)
@@ -83,7 +91,8 @@ class Head(nn.Module):
         wei = q @ k.transpose(-2,-1) * C**-0.5 # (B,T,C) @ (B,C,T) -> (B,T,T)
         wei = wei.masked_fill(self.tril[:T,:T] == 0, float('-inf')) # (B,T,T)
         wei = F.softmax(wei, dim=-1) # (B,T,T)
-
+        wei = self.dropout(wei)
+        # perform the weighted aggregation of the values
         v = self.value(x) # (B,T,C)
         out = wei @ v # (B,T,T) @ (B,T,C) -> (B,T,C)
         return out
@@ -95,10 +104,12 @@ class MultiHeadAttention(nn.Module):
         super().__init__()
         self.heads = nn.ModuleList([Head(head_size) for _ in range(num_heads)])
         self.proj = nn.Linear(n_embd, n_embd)
+        self.dropout = nn.Dropout(dropout)
+
 
     def forward(self, x):
         out = torch.cat([h(x) for h in self.heads], dim=-1) # concatenate over the channel dimension
-        out = self.proj(out)
+        out = self.dropout(self.proj(out))
         return out
     
 class FeedFoward(nn.Module):
@@ -110,6 +121,7 @@ class FeedFoward(nn.Module):
             nn.Linear(n_embd, 4 * n_embd),
             nn.ReLU(),
             nn.Linear(4 * n_embd, n_embd),
+            nn.Dropout(dropout)
         )
 
     def forward(self, x):
@@ -144,12 +156,8 @@ class GPTLanguageModel(nn.Module):
         self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
         # position embedding table
         self.positional_embedding_table = nn.Embedding(block_size, n_embd)
-        self.blocks = nn.Sequential(
-            Block(n_embd, 4),
-            Block(n_embd, 4), 
-            Block(n_embd, 4), 
-            nn.LayerNorm(n_embd),
-        )
+        self.blocks = nn.Sequential(*[Block(n_embd, n_head=n_head) for _ in range(n_layer)])
+        self.ln_f = nn.LayerNorm(n_embd) # final layer norm
         # Output head:
         # A linear layer: from embeddings (n_embd) to logits (vocab_size)
         self.lm_head = nn.Linear(n_embd, vocab_size)
@@ -166,6 +174,7 @@ class GPTLanguageModel(nn.Module):
         # add
         x = tok_emb + pos_emb # (B,T,C)
         x = self.blocks(x)  # (B,T,C) 3 blocks of attention + feed-forward
+        x = self.ln_f(x) # (B,T,C) 
         logits = self.lm_head(x) # (B,T,vocab_size)
 
         if targets is None:
