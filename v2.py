@@ -94,22 +94,45 @@ class MultiHeadAttention(nn.Module):
     def __init__(self, num_heads, head_size):
         super().__init__()
         self.heads = nn.ModuleList([Head(head_size) for _ in range(num_heads)])
+        self.proj = nn.Linear(n_embd, n_embd)
 
     def forward(self, x):
-        return torch.cat([h(x) for h in self.heads], dim=-1) # concatenating over the channel dimension
-
+        out = torch.cat([h(x) for h in self.heads], dim=-1) # concatenate over the channel dimension
+        out = self.proj(out)
+        return out
+    
 class FeedFoward(nn.Module):
     """ a simple linear layer followed by a non-linearity """
 
     def __init__(self, n_embd):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(n_embd, n_embd),
+            nn.Linear(n_embd, 4 * n_embd),
             nn.ReLU(),
+            nn.Linear(4 * n_embd, n_embd),
         )
 
     def forward(self, x):
         return self.net(x)
+
+class Block(nn.Module):
+    """ Transformer block: communication followed by computation """
+
+    def __init__(self, n_embd, n_head):
+        # n_embd: embedding dimension, n_head: the number of heads we'd like
+        super().__init__()
+        head_size = n_embd // n_head
+        self.sa_heads = MultiHeadAttention(n_head, head_size)
+        self.ffwd = FeedFoward(n_embd)
+        # 2 layer norm layers, one for each sub-block (attention and feed-forward)
+        self.ln1 = nn.LayerNorm(n_embd)
+        self.ln2 = nn.LayerNorm(n_embd) 
+
+
+    def forward(self, x):
+        x = x + self.sa_heads(self.ln1(x))
+        x = x + self.ffwd(self.ln2(x))
+        return x
 
 # GPT-style language model
 class GPTLanguageModel(nn.Module):
@@ -121,11 +144,12 @@ class GPTLanguageModel(nn.Module):
         self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
         # position embedding table
         self.positional_embedding_table = nn.Embedding(block_size, n_embd)
-        # self attention head: 
-        # Lets each token gather information from earlier tokens
-        self.sa_heads = MultiHeadAttention(4, n_embd//4) # 4 heads of 8D self attention (32D total)
-        # feed forward layer
-        self.ffwd = FeedFoward(n_embd)
+        self.blocks = nn.Sequential(
+            Block(n_embd, 4),
+            Block(n_embd, 4), 
+            Block(n_embd, 4), 
+            nn.LayerNorm(n_embd),
+        )
         # Output head:
         # A linear layer: from embeddings (n_embd) to logits (vocab_size)
         self.lm_head = nn.Linear(n_embd, vocab_size)
@@ -141,8 +165,7 @@ class GPTLanguageModel(nn.Module):
         pos_emb = self.positional_embedding_table(torch.arange(T, device=device)) # (T,C)
         # add
         x = tok_emb + pos_emb # (B,T,C)
-        x = self.sa_heads(x) # apply multiple heads of self attention(B,T,C)
-        x = self.ffwd(x) # apply the feed forward layer
+        x = self.blocks(x)  # (B,T,C) 3 blocks of attention + feed-forward
         logits = self.lm_head(x) # (B,T,vocab_size)
 
         if targets is None:
