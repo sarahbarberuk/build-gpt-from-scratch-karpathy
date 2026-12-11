@@ -19,3 +19,9 @@ Then to train the bigram model:
 ```
 python bigram.py
 ```
+
+Or to train the GPT model:
+
+```
+python v2.py
+```

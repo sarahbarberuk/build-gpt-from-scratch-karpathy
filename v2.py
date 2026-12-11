@@ -5,9 +5,9 @@ import torch.nn.functional as F
 # hyperparameters
 batch_size = 32 # how many independent sequences will we process in parallel?
 block_size = 8 # what is the maximum context length for predictions?
-max_iters = 3000
+max_iters = 5000
 eval_interval = 300
-learning_rate = 1e-2
+learning_rate = 1e-3
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 eval_iters = 200
 n_embd = 32
@@ -64,21 +64,61 @@ def estimate_loss():
     model.train()
     return out
 
-# super simple bigram model
-class BigramLanguageModel(nn.Module):
+class Head(nn.Module):    
+    """ one head of self-attention """
+
+    def __init__(self, head_size):
+        super().__init__()
+        self.key = nn.Linear(n_embd, head_size, bias=False)
+        self.query = nn.Linear(n_embd, head_size, bias=False)
+        self.value = nn.Linear(n_embd, head_size, bias=False)
+        self.register_buffer('tril', torch.tril(torch.ones(block_size, block_size)))
+
+    def forward(self, x):
+        B,T,C = x.shape
+        k = self.key(x)   # (B,T,C)
+        q = self.query(x) # (B,T,C)
+
+        # compute attention scores ("affinities")
+        wei = q @ k.transpose(-2,-1) * C**-0.5 # (B,T,C) @ (B,C,T) -> (B,T,T)
+        wei = wei.masked_fill(self.tril[:T,:T] == 0, float('-inf')) # (B,T,T)
+        wei = F.softmax(wei, dim=-1) # (B,T,T)
+
+        v = self.value(x) # (B,T,C)
+        out = wei @ v # (B,T,T) @ (B,T,C) -> (B,T,C)
+        return out
+
+    
+# GPT-style language model
+class GPTLanguageModel(nn.Module):
 
     def __init__(self):
         super().__init__()
-        # each token directly reads off the logits for the next token from a lookup table
+        # token embedding table:
+        # each token ID looks up a learned vector of n_embd numbers
         self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
-        # to go ftom the token embeddings to the logits, need a linear layer:
+        # position embedding table
+        self.positional_embedding_table = nn.Embedding(block_size, n_embd)
+        # self attention head: 
+        # Lets each token gather information from earlier tokens
+        self.sa_head = Head(n_embd)
+        # Output head:
+        # A linear layer: from embeddings (n_embd) to logits (vocab_size)
         self.lm_head = nn.Linear(n_embd, vocab_size)
 
     def forward(self, idx, targets=None):
+
+        B,T = idx.shape
+
         # idx and targets are both (B,T) tensor of integers
         # get token embeddings, then logits
         tok_emb = self.token_embedding_table(idx) # (B,T,C) # C = channels = n_embd
-        logits = self.lm_head(tok_emb) # (B,T,vocab_size)
+        # positional embedding
+        pos_emb = self.positional_embedding_table(torch.arange(T, device=device)) # (T,C)
+        # add
+        x = tok_emb + pos_emb # (B,T,C)
+        x = self.sa_head(x) # apply one head of self attention(B,T,C)
+        logits = self.lm_head(x) # (B,T,vocab_size)
 
         if targets is None:
             loss = None
@@ -94,8 +134,11 @@ class BigramLanguageModel(nn.Module):
     def generate(self, idx, max_new_tokens):
         # idx is (B,T) array of indices in the current context
         for _ in range(max_new_tokens):
-            # get the predictions
-            logits, loss = self(idx)
+           # crop context to the last block_size tokens
+            idx_cond = idx[:, -block_size:]
+           
+           # get the predictions
+            logits, loss = self(idx_cond)
 
             # focus only on the last time step
             logits = logits[:, -1, :] # becomes (B,C)
@@ -111,7 +154,7 @@ class BigramLanguageModel(nn.Module):
 
         return idx
     
-model = BigramLanguageModel()
+model = GPTLanguageModel()
 m = model.to(device)
 
 # Create a PyTorch optimizer
